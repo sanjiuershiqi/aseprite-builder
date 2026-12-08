@@ -13,7 +13,6 @@ jobs:
     permissions:
       contents: write
     env:
-      CHINESE_TRANSLATION_REV: d86c7af921f3a391e49028c7a364fc8d49be816d
       LLVM_VERSION: '22.1.8'
       SCCACHE_CACHE_SIZE: 512M
     steps:
@@ -45,7 +44,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: installer/aseprite-setup.exe
-          key: aseprite-installer-${{ runner.arch }}-${{ steps.release.outputs.runner_image }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml') }}
+          key: aseprite-installer-${{ runner.arch }}-${{ steps.release.outputs.runner_image }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml', '.github/scripts/configure-zh-cn.ps1') }}
 
       - name: Enable Long Paths
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -85,19 +84,7 @@ jobs:
       - name: Set Simplified Chinese Defaults
         if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: |
-          $translation = "aseprite/data/strings/zh_Hans.ini"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/aseprite/strings/$env:CHINESE_TRANSLATION_REV/zh_Hans.ini" -OutFile $translation
-          if (-not (Select-String -LiteralPath $translation -Pattern '^display_name\s*=' -Quiet)) {
-              throw "Invalid Simplified Chinese translation"
-          }
-
-          $prefsPath = "aseprite/data/pref.xml"
-          $prefs = [xml](Get-Content -LiteralPath $prefsPath -Raw)
-          $language = $prefs.SelectSingleNode('//section[@id="general"]/option[@id="language"]')
-          if (-not $language) { throw "Upstream language preference was not found" }
-          $language.SetAttribute('default', '"zh_Hans"')
-          $prefs.Save((Resolve-Path -LiteralPath $prefsPath).Path)
+        run: .github/scripts/configure-zh-cn.ps1 -SourceDir aseprite
 
       - name: Download & Extract Skia
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -149,8 +136,10 @@ jobs:
           cmake -G Ninja `
             "-DCMAKE_C_COMPILER=$clang" `
             "-DCMAKE_CXX_COMPILER=$clang" `
+            "-DCMAKE_RC_COMPILER=$env:LLVM_BIN\llvm-rc.exe" `
             -DCMAKE_LINKER_TYPE=LLD `
             -DHAVE_IOCTLSOCKET_FIONBIO=ON `
+            -DENABLE_CCACHE=OFF `
             -DCMAKE_C_COMPILER_LAUNCHER=sccache `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DCMAKE_BUILD_TYPE=Release `
@@ -199,6 +188,7 @@ jobs:
         timeout-minutes: 1
         run: |
           if (-not (Test-Path -LiteralPath "icudtl.dat" -PathType Leaf)) { throw "Missing Skia ICU data" }
+          if (-not (Test-Path -LiteralPath "data/fonts/NotoSansCJKsc-Regular.otf" -PathType Leaf)) { throw "Missing Chinese UI font" }
           $output = Join-Path $env:RUNNER_TEMP "aseprite-smoke.png"
           $env:ASEPRITE_USER_FOLDER = Join-Path $env:RUNNER_TEMP "aseprite-smoke-profile"
           New-Item -ItemType Directory -Path $env:ASEPRITE_USER_FOLDER -Force
