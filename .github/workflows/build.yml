@@ -133,6 +133,12 @@ jobs:
           $llvmRc = (Join-Path $env:LLVM_BIN "llvm-rc.exe").Replace('\', '/')
           $env:PATH = "$env:LLVM_BIN;$env:PATH"
           & $clang --version
+          $curlResource = Join-Path $abs_src 'third_party/curl/lib/libcurl.rc'
+          if (Test-Path -LiteralPath $curlResource) {
+              # LLVM requires a wide literal for the non-ASCII copyright symbol.
+              $resource = Get-Content -LiteralPath $curlResource -Raw
+              $resource.Replace('"\xa9 "', 'L"\x00a9 "') | Set-Content -LiteralPath $curlResource -NoNewline
+          }
           # Winsock supports FIONBIO. The bundled cURL probe uses int* instead of u_long*.
           cmake -G Ninja `
             "-DCMAKE_C_COMPILER=$clang" `
