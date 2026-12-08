@@ -14,6 +14,7 @@ jobs:
       contents: write
     env:
       CHINESE_TRANSLATION_REV: d86c7af921f3a391e49028c7a364fc8d49be816d
+      LLVM_VERSION: '22.1.8'
       SCCACHE_CACHE_SIZE: 512M
     steps:
       - name: Checkout Repository
@@ -53,6 +54,23 @@ jobs:
       - name: Install Build Tools
         if: steps.installer-cache.outputs.cache-hit != 'true'
         run: choco install cmake ninja innosetup -y --no-progress
+
+      - name: Install LLVM
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "llvm"
+          $installer = Join-Path $env:RUNNER_TEMP "llvm-setup.exe"
+          $version = $env:LLVM_VERSION
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/LLVM-$version-win64.exe"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $version" }
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c') {
+              throw "Unexpected LLVM installer checksum"
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "LLVM installer exited with $($process.ExitCode)" }
+          "LLVM_BIN=$installDir\bin" >> $env:GITHUB_ENV
 
       - name: Download & Extract Source
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -124,7 +142,8 @@ jobs:
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
           mkdir $abs_build -Force
           Set-Location $abs_build
-          $clang = (Get-Command clang-cl.exe -CommandType Application | Select-Object -First 1).Source
+          $clang = Join-Path $env:LLVM_BIN "clang-cl.exe"
+          $env:PATH = "$env:LLVM_BIN;$env:PATH"
           & $clang --version
           cmake -G Ninja `
             "-DCMAKE_C_COMPILER=$clang" `
