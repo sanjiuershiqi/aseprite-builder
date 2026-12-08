@@ -86,8 +86,11 @@ jobs:
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
           mkdir $abs_build -Force
           Set-Location $abs_build
+          # Keep the previous build's MSVC inlining level while omitting debug symbols.
           cmake -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
+            '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             -DLAF_BACKEND=skia `
             -DLAF_WITH_EXAMPLES=OFF `
             -DSKIA_DIR="$abs_skia" `
@@ -124,12 +127,15 @@ jobs:
         if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
         working-directory: build/bin
+        timeout-minutes: 1
         run: |
           if (-not (Test-Path -LiteralPath "icudtl.dat" -PathType Leaf)) { throw "Missing Skia ICU data" }
           $output = Join-Path $env:RUNNER_TEMP "aseprite-smoke.png"
-          .\aseprite.exe -b data/icons/ase16.png --save-as $output
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
-              throw "Aseprite failed to export the smoke test PNG"
+          $process = Start-Process -FilePath (Join-Path $PWD "aseprite.exe") `
+            -WorkingDirectory $PWD -ArgumentList "-b data/icons/ase16.png --save-as `"$output`"" `
+            -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
+              throw "Aseprite failed to export the smoke test PNG (exit code $($process.ExitCode))"
           }
 
       - name: Package Installer (Inno Setup)
