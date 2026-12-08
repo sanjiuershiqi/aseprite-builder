@@ -6,12 +6,18 @@ on:
         description: 'Publish the installer to GitHub Releases'
         type: boolean
         default: true
+      rebuild:
+        description: 'Rebuild using the compiler cache instead of reusing the installer'
+        type: boolean
+        default: false
 
 jobs:
   build:
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      SCCACHE_CACHE_SIZE: 512M
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -37,6 +43,7 @@ jobs:
           echo "Source asset: $($asset.name)"
 
       - name: Restore Installer Cache
+        if: ${{ !inputs.rebuild }}
         id: installer-cache
         uses: actions/cache/restore@v6
         with:
@@ -66,24 +73,6 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/configure-zh-cn.ps1 -SourceDir aseprite
 
-      - name: Enable C++ Precompiled Headers
-        if: steps.installer-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          Add-Content -LiteralPath "aseprite/src/app/CMakeLists.txt" -Value @'
-
-          target_precompile_headers(app-lib PRIVATE
-            "$<$<COMPILE_LANGUAGE:CXX>:<algorithm$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<functional$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<map$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<optional$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<sstream$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<string$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<unordered_map$<ANGLE-R>>"
-            "$<$<COMPILE_LANGUAGE:CXX>:<vector$<ANGLE-R>>")
-          '@
-
       - name: Download & Extract Skia
         if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -100,8 +89,26 @@ jobs:
         if: steps.installer-cache.outputs.cache-hit != 'true'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Restore Compiler Cache
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: aseprite-objects-msvc-${{ runner.arch }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml', '.github/scripts/configure-zh-cn.ps1') }}
+          restore-keys: aseprite-objects-msvc-${{ runner.arch }}-
+
+      - name: Install sccache
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        uses: mozilla-actions/sccache-action@v0.0.11
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
+        with:
+          version: v0.21.0
+
       - name: Run CMake Configuration
         if: steps.installer-cache.outputs.cache-hit != 'true'
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
         shell: pwsh
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
@@ -113,6 +120,8 @@ jobs:
           cmake -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DENABLE_CCACHE=OFF `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             -DLAF_BACKEND=skia `
@@ -126,12 +135,16 @@ jobs:
 
       - name: Compile with Ninja
         if: steps.installer-cache.outputs.cache-hit != 'true'
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
         run: |
           cd build
           $cpuCount = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
           $jobs = [math]::Min($cpuCount * 2, 8)
           Write-Host "Using $jobs parallel compilation jobs"
           ninja -j $jobs aseprite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sccache --show-stats
 
       - name: Collect Dependencies (DLLs)
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -194,7 +207,7 @@ jobs:
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" aseprite.iss
 
       - name: Save Installer Cache
-        if: steps.installer-cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.rebuild && steps.installer-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: installer/aseprite-setup.exe
