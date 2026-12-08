@@ -145,11 +145,12 @@ jobs:
           $clang = Join-Path $env:LLVM_BIN "clang-cl.exe"
           $env:PATH = "$env:LLVM_BIN;$env:PATH"
           & $clang --version
-          # The bundled cURL uses C feature probes written for MSVC on Windows.
+          # Winsock supports FIONBIO. The bundled cURL probe uses int* instead of u_long*.
           cmake -G Ninja `
-            -DCMAKE_C_COMPILER=cl.exe `
+            "-DCMAKE_C_COMPILER=$clang" `
             "-DCMAKE_CXX_COMPILER=$clang" `
             -DCMAKE_LINKER_TYPE=LLD `
+            -DHAVE_IOCTLSOCKET_FIONBIO=ON `
             -DCMAKE_C_COMPILER_LAUNCHER=sccache `
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DCMAKE_BUILD_TYPE=Release `
