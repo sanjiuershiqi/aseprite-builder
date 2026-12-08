@@ -145,8 +145,9 @@ jobs:
           $clang = Join-Path $env:LLVM_BIN "clang-cl.exe"
           $env:PATH = "$env:LLVM_BIN;$env:PATH"
           & $clang --version
+          # The bundled cURL uses C feature probes written for MSVC on Windows.
           cmake -G Ninja `
-            "-DCMAKE_C_COMPILER=$clang" `
+            -DCMAKE_C_COMPILER=cl.exe `
             "-DCMAKE_CXX_COMPILER=$clang" `
             -DCMAKE_LINKER_TYPE=LLD `
             -DCMAKE_C_COMPILER_LAUNCHER=sccache `
