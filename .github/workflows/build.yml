@@ -130,13 +130,14 @@ jobs:
           mkdir $abs_build -Force
           Set-Location $abs_build
           $clang = Join-Path $env:LLVM_BIN "clang-cl.exe"
+          $llvmRc = (Join-Path $env:LLVM_BIN "llvm-rc.exe").Replace('\', '/')
           $env:PATH = "$env:LLVM_BIN;$env:PATH"
           & $clang --version
           # Winsock supports FIONBIO. The bundled cURL probe uses int* instead of u_long*.
           cmake -G Ninja `
             "-DCMAKE_C_COMPILER=$clang" `
             "-DCMAKE_CXX_COMPILER=$clang" `
-            "-DCMAKE_RC_COMPILER=$env:LLVM_BIN\llvm-rc.exe" `
+            "-DCMAKE_RC_COMPILER:FILEPATH=$llvmRc" `
             -DCMAKE_LINKER_TYPE=LLD `
             -DHAVE_IOCTLSOCKET_FIONBIO=ON `
             -DENABLE_CCACHE=OFF `
