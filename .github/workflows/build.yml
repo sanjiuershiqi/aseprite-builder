@@ -16,14 +16,9 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Enable Long Paths
-        run: git config --system core.longpaths true
-
-      - name: Install Build Tools
-        run: choco install cmake ninja innosetup -y --no-progress
-
       - name: Fetch Latest Release Metadata
-        shell: powershell
+        id: release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -36,10 +31,28 @@ jobs:
           }
           echo "DOWNLOAD_URL=$($asset.browser_download_url)" >> $env:GITHUB_ENV
           echo "ASE_VER=$($resp.tag_name)" >> $env:GITHUB_ENV
+          echo "source_asset=$($asset.id)-$($asset.digest -replace '^sha256:')" >> $env:GITHUB_OUTPUT
+          echo "runner_image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
           echo "Detected Aseprite version: $($resp.tag_name)"
           echo "Source asset: $($asset.name)"
 
+      - name: Restore Installer Cache
+        id: installer-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: installer/aseprite-setup.exe
+          key: aseprite-installer-${{ runner.arch }}-${{ steps.release.outputs.runner_image }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml') }}
+
+      - name: Enable Long Paths
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        run: git config --system core.longpaths true
+
+      - name: Install Build Tools
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        run: choco install cmake ninja innosetup -y --no-progress
+
       - name: Download & Extract Source
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
@@ -49,6 +62,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract the Aseprite source archive" }
 
       - name: Download & Extract Skia
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
@@ -60,9 +74,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract Skia $skiaTag" }
 
       - name: Initialize MSVC Environment
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Run CMake Configuration
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: powershell
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
@@ -71,8 +87,9 @@ jobs:
           mkdir $abs_build -Force
           Set-Location $abs_build
           cmake -G Ninja `
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+            -DCMAKE_BUILD_TYPE=Release `
             -DLAF_BACKEND=skia `
+            -DLAF_WITH_EXAMPLES=OFF `
             -DSKIA_DIR="$abs_skia" `
             -DSKIA_LIBRARY_DIR="$abs_skia\out\Release-x64" `
             -DSKIA_LIBRARY="$abs_skia\out\Release-x64\skia.lib" `
@@ -81,14 +98,16 @@ jobs:
             "$abs_src"
 
       - name: Compile with Ninja
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         run: |
           cd build
           $cpuCount = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
           $jobs = [math]::Min($cpuCount * 2, 8)
           Write-Host "Using $jobs parallel compilation jobs"
-          ninja -j $jobs
+          ninja -j $jobs aseprite
 
       - name: Collect Dependencies (DLLs)
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: powershell
         run: |
           $binDir = "$env:GITHUB_WORKSPACE\build\bin"
@@ -101,7 +120,20 @@ jobs:
               echo "[!] OpenSSL DLLs not found - skipping"
           }
 
+      - name: Verify Aseprite Runtime
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: build/bin
+        run: |
+          if (-not (Test-Path -LiteralPath "icudtl.dat" -PathType Leaf)) { throw "Missing Skia ICU data" }
+          $output = Join-Path $env:RUNNER_TEMP "aseprite-smoke.png"
+          .\aseprite.exe -b data/icons/ase16.png --save-as $output
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
+              throw "Aseprite failed to export the smoke test PNG"
+          }
+
       - name: Package Installer (Inno Setup)
+        if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: powershell
         run: |
           $binPath = Join-Path $env:GITHUB_WORKSPACE "build\bin"
@@ -113,16 +145,23 @@ jobs:
           DefaultGroupName=Aseprite
           OutputBaseFilename=aseprite-setup
           OutputDir=installer
-          Compression=lzma
+          Compression=lzma2/fast
           SolidCompression=yes
           [Files]
-          Source: "$binPath\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "$binPath\*"; DestDir: "{app}"; Excludes: "gen.exe,*.pdb,*.ilk"; Flags: ignoreversion recursesubdirs createallsubdirs
           [Icons]
           Name: "{group}\Aseprite"; Filename: "{app}\aseprite.exe"
           "@
           mkdir installer -Force
           $iss | Out-File -FilePath "aseprite.iss" -Encoding utf8
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" aseprite.iss
+
+      - name: Save Installer Cache
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: installer/aseprite-setup.exe
+          key: ${{ steps.installer-cache.outputs.cache-primary-key }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -139,4 +178,5 @@ jobs:
         with:
           name: Aseprite-Installer
           path: installer/*.exe
+          compression-level: 0
           if-no-files-found: error
