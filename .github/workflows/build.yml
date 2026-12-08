@@ -14,7 +14,6 @@ jobs:
       contents: write
     env:
       CHINESE_TRANSLATION_REV: d86c7af921f3a391e49028c7a364fc8d49be816d
-      SCCACHE_CACHE_SIZE: 512M
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -81,6 +80,24 @@ jobs:
           $language.SetAttribute('default', '"zh_Hans"')
           $prefs.Save((Resolve-Path -LiteralPath $prefsPath).Path)
 
+      - name: Enable C++ Precompiled Headers
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath "aseprite/src/app/CMakeLists.txt" -Value @'
+
+          target_precompile_headers(app-lib PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:<algorithm$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<functional$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<map$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<optional$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<sstream$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<string$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<unordered_map$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<vector$<ANGLE-R>>")
+          '@
+
       - name: Download & Extract Skia
         if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -97,26 +114,8 @@ jobs:
         if: steps.installer-cache.outputs.cache-hit != 'true'
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install sccache
-        if: steps.installer-cache.outputs.cache-hit != 'true'
-        uses: mozilla-actions/sccache-action@v0.0.11
-        env:
-          SCCACHE_DIR: ${{ runner.temp }}/sccache
-        with:
-          version: v0.21.0
-
-      - name: Restore Compiler Cache
-        if: steps.installer-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: aseprite-objects-clang-${{ runner.arch }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: aseprite-objects-clang-${{ runner.arch }}-
-
       - name: Run CMake Configuration
         if: steps.installer-cache.outputs.cache-hit != 'true'
-        env:
-          SCCACHE_DIR: ${{ runner.temp }}/sccache
         shell: pwsh
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
@@ -124,14 +123,8 @@ jobs:
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
           mkdir $abs_build -Force
           Set-Location $abs_build
-          $clang = (Get-Command clang-cl.exe -CommandType Application | Select-Object -First 1).Source
-          & $clang --version
+          # Keep the previous build's MSVC inlining level while omitting debug symbols.
           cmake -G Ninja `
-            "-DCMAKE_C_COMPILER=$clang" `
-            "-DCMAKE_CXX_COMPILER=$clang" `
-            -DCMAKE_LINKER_TYPE=LLD `
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
             -DCMAKE_BUILD_TYPE=Release `
             '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
@@ -146,16 +139,12 @@ jobs:
 
       - name: Compile with Ninja
         if: steps.installer-cache.outputs.cache-hit != 'true'
-        env:
-          SCCACHE_DIR: ${{ runner.temp }}/sccache
         run: |
           cd build
           $cpuCount = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
           $jobs = [math]::Min($cpuCount * 2, 8)
           Write-Host "Using $jobs parallel compilation jobs"
           ninja -j $jobs aseprite
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          sccache --show-stats
 
       - name: Collect Dependencies (DLLs)
         if: steps.installer-cache.outputs.cache-hit != 'true'
