@@ -14,7 +14,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Fetch Latest Release Metadata
         id: release
@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: installer/aseprite-setup.exe
-          key: aseprite-installer-${{ runner.arch }}-${{ steps.release.outputs.runner_image }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml') }}
+          key: aseprite-installer-${{ runner.arch }}-${{ steps.release.outputs.runner_image }}-${{ steps.release.outputs.source_asset }}-${{ hashFiles('.github/workflows/build.yml', '.github/scripts/configure-zh-cn.ps1') }}
 
       - name: Enable Long Paths
         if: steps.installer-cache.outputs.cache-hit != 'true'
@@ -61,6 +61,29 @@ jobs:
           tar.exe -xf aseprite_src.zip -C aseprite
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract the Aseprite source archive" }
 
+      - name: Set Simplified Chinese Defaults
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./.github/scripts/configure-zh-cn.ps1 -SourceDir aseprite
+
+      - name: Enable C++ Precompiled Headers
+        if: steps.installer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath "aseprite/src/app/CMakeLists.txt" -Value @'
+
+          target_precompile_headers(app-lib PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:<algorithm$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<functional$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<map$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<optional$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<sstream$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<string$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<unordered_map$<ANGLE-R>>"
+            "$<$<COMPILE_LANGUAGE:CXX>:<vector$<ANGLE-R>>")
+          '@
+
       - name: Download & Extract Skia
         if: steps.installer-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -79,7 +102,7 @@ jobs:
 
       - name: Run CMake Configuration
         if: steps.installer-cache.outputs.cache-hit != 'true'
-        shell: powershell
+        shell: pwsh
         run: |
           $abs_src = Join-Path $env:GITHUB_WORKSPACE "aseprite"
           $abs_skia = Join-Path $env:GITHUB_WORKSPACE "skia"
@@ -89,6 +112,7 @@ jobs:
           # Keep the previous build's MSVC inlining level while omitting debug symbols.
           cmake -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            -DENABLE_CCACHE=OFF `
             '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob1 /DNDEBUG' `
             -DLAF_BACKEND=skia `
@@ -130,12 +154,19 @@ jobs:
         timeout-minutes: 1
         run: |
           if (-not (Test-Path -LiteralPath "icudtl.dat" -PathType Leaf)) { throw "Missing Skia ICU data" }
+          if (-not (Test-Path -LiteralPath "data/fonts/NotoSansCJKsc-Regular.otf" -PathType Leaf)) { throw "Missing Chinese UI font" }
           $output = Join-Path $env:RUNNER_TEMP "aseprite-smoke.png"
+          $env:ASEPRITE_USER_FOLDER = Join-Path $env:RUNNER_TEMP "aseprite-smoke-profile"
+          New-Item -ItemType Directory -Path $env:ASEPRITE_USER_FOLDER -Force
           $process = Start-Process -FilePath (Join-Path $PWD "aseprite.exe") `
-            -WorkingDirectory $PWD -ArgumentList "-b data/icons/ase16.png --save-as `"$output`"" `
+            -WorkingDirectory $PWD -ArgumentList "-b --verbose data/icons/ase16.png --save-as `"$output`"" `
             -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $output -PathType Leaf)) {
               throw "Aseprite failed to export the smoke test PNG (exit code $($process.ExitCode))"
+          }
+          $log = Join-Path $env:ASEPRITE_USER_FOLDER "Aseprite.log"
+          if (-not (Select-String -LiteralPath $log -Pattern 'I18N: .*strings[\\/]zh_Hans\.ini found' -Quiet)) {
+              throw "Aseprite did not load Simplified Chinese for a new profile"
           }
 
       - name: Package Installer (Inno Setup)
@@ -180,7 +211,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Aseprite-Installer
           path: installer/*.exe
