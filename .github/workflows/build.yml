@@ -124,7 +124,7 @@ jobs:
           $abs_build = Join-Path $env:GITHUB_WORKSPACE "build"
           mkdir $abs_build -Force
           Set-Location $abs_build
-          $clang = (Get-Command clang-cl.exe -CommandType Application).Source
+          $clang = (Get-Command clang-cl.exe -CommandType Application | Select-Object -First 1).Source
           & $clang --version
           cmake -G Ninja `
             "-DCMAKE_C_COMPILER=$clang" `
