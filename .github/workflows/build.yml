@@ -1,6 +1,11 @@
 ﻿name: Build Aseprite
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish the installer to GitHub Releases'
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -27,7 +32,7 @@ jobs:
           $resp = (Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri https://api.github.com/repos/aseprite/aseprite/releases/latest -ErrorAction Stop).Content | ConvertFrom-Json
           $asset = $resp.assets | Where-Object { $_.name -like "*Source.zip" } | Select-Object -First 1
           if (-not $asset) {
-              $asset = $resp.assets | Select-Object -First 1
+              throw "No source archive found for Aseprite $($resp.tag_name)"
           }
           echo "DOWNLOAD_URL=$($asset.browser_download_url)" >> $env:GITHUB_ENV
           echo "ASE_VER=$($resp.tag_name)" >> $env:GITHUB_ENV
@@ -35,22 +40,24 @@ jobs:
           echo "Source asset: $($asset.name)"
 
       - name: Download & Extract Source
-        shell: powershell
+        shell: pwsh
         run: |
-          Invoke-WebRequest -Uri ${{ env.DOWNLOAD_URL }} -OutFile "aseprite_src.zip" -UseBasicParsing
-          Expand-Archive -Force "aseprite_src.zip" "temp_ext"
-          $rootFile = Get-ChildItem -Path "temp_ext" -Filter "CMakeLists.txt" -Recurse | Select-Object -First 1
-          mkdir aseprite -Force
-          Get-ChildItem -Path "$($rootFile.Directory.FullName)\*" | Move-Item -Destination "aseprite" -Force
-          Write-Host "Source extracted successfully"
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $env:DOWNLOAD_URL -OutFile "aseprite_src.zip"
+          New-Item -ItemType Directory -Path "aseprite" -Force
+          tar.exe -xf aseprite_src.zip -C aseprite
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract the Aseprite source archive" }
 
       - name: Download & Extract Skia
-        shell: powershell
+        shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://github.com/aseprite/skia/releases/download/m102-861e4743af/Skia-Windows-Release-x64.zip" -OutFile "skia.zip" -UseBasicParsing
-          mkdir skia -Force
-          Expand-Archive -Force "skia.zip" "skia"
-          Write-Host "Skia extracted successfully"
+          $ProgressPreference = 'SilentlyContinue'
+          $skiaTag = (Get-Content -LiteralPath "aseprite/laf/misc/skia-tag.txt" -Raw).Trim()
+          Write-Host "Downloading Skia $skiaTag for Aseprite $env:ASE_VER"
+          Invoke-WebRequest -Uri "https://github.com/aseprite/skia/releases/download/$skiaTag/Skia-Windows-Release-x64.zip" -OutFile "skia.zip"
+          New-Item -ItemType Directory -Path "skia" -Force
+          tar.exe -xf skia.zip -C skia
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Skia $skiaTag" }
 
       - name: Initialize MSVC Environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -72,7 +79,6 @@ jobs:
             -DENABLE_UPDATER=OFF `
             -DENABLE_TESTS=OFF `
             "$abs_src"
-          Write-Host "CMake configuration completed"
 
       - name: Compile with Ninja
         run: |
@@ -120,7 +126,7 @@ jobs:
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
-        if: success()
+        if: ${{ inputs.publish_release }}
         with:
           tag_name: ${{ env.ASE_VER }}
           name: Aseprite ${{ env.ASE_VER }}
@@ -133,3 +139,4 @@ jobs:
         with:
           name: Aseprite-Installer
           path: installer/*.exe
+          if-no-files-found: error
